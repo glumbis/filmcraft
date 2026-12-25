@@ -18,9 +18,9 @@
 //!   and the whole graph is read ahead by its total latency, so the output is aligned with the
 //!   timeline. Automation is evaluated at *content* time (input time minus the latency so far).
 //! * **Stateful and pull-based.** Graph state (insert DSP, compensation delays) is cached per graph
-//!   structure and keyed by the next sample it will produce. Sequential consumers (playback, export,
-//!   meters) continue it; any other request starts fresh with a pre-roll long enough for effect
-//!   tails and the graph latency.
+//!   structure and [`crate::AudioRun`], and keyed by the next sample it will produce. Sequential
+//!   consumers (playback, export, meters) continue it; any other request starts fresh with a
+//!   pre-roll long enough for effect tails and the graph latency.
 //! * **Solo.** When any strip is soloed, a strip stays audible if it is soloed or solo-safe, feeds
 //!   (directly or through submixes) a soloed or solo-safe strip, or is fed by one. Everything else
 //!   is solo-muted (silent, sends included). Track mute sits after the pre-fader sends, so
@@ -52,9 +52,9 @@ use filmcraft_project::{AudioChannels, EffectInstance, InputMap, Param, ParamVal
 use filmcraft_time::Tick;
 use rayon::prelude::*;
 
-use crate::SourceProvider;
 use crate::audio::{pan_gains, track_input_at};
 use crate::audio_fx::{Mapping, mapping};
+use crate::{AudioRun, SourceProvider};
 
 /// Strip id of the Mix (master) track in [`LiveMix`] and commands.
 pub const MASTER: TrackId = filmcraft_project::mixer::MASTER_STRIP;
@@ -614,12 +614,20 @@ fn build_state(plan: &Plan, sr: u32) -> Option<GraphState> {
     Some(GraphState { next_out: 0, strips, latency })
 }
 
-fn cache() -> &'static Mutex<HashMap<u64, Vec<GraphState>>> {
-    static C: OnceLock<Mutex<HashMap<u64, Vec<GraphState>>>> = OnceLock::new();
+/// Graph states by run ([`AudioRun::key`]) and structure.
+type GraphCache = HashMap<(u64, u64), Vec<GraphState>>;
+
+fn cache() -> &'static Mutex<GraphCache> {
+    static C: OnceLock<Mutex<GraphCache>> = OnceLock::new();
     C.get_or_init(Default::default)
 }
 
-/// Keys of graphs [`build_state`] refused (same key and sample rate: same refusal).
+/// Drop the states of a run that is over.
+pub(crate) fn forget_run(run: u64) {
+    lock(cache()).retain(|(of, _), _| *of != run);
+}
+
+/// Structures of graphs [`build_state`] refused (same structure and sample rate: same refusal).
 fn refused_graphs() -> &'static Mutex<std::collections::HashSet<u64>> {
     static R: OnceLock<Mutex<std::collections::HashSet<u64>>> = OnceLock::new();
     R.get_or_init(Default::default)
@@ -933,7 +941,8 @@ pub(crate) fn mix_graph_at(
     let sr = crate::audio::bounded_sample_rate(seq.settings.sample_rate);
     let ovs = live.filter(|l| l.is_active()).map(LiveMix::overrides).unwrap_or_default();
     let plan = Plan::build(seq, &ovs);
-    let key = plan.structure_hash(sr);
+    let structure = plan.structure_hash(sr);
+    let key = (AudioRun::key(sources), structure);
     let taken = {
         let mut c = lock(cache());
         c.get_mut(&key).and_then(|v| v.iter().position(|g| g.next_out == start).map(|i| v.swap_remove(i)))
@@ -943,8 +952,8 @@ pub(crate) fn mix_graph_at(
         None => {
             // refused: silence in the Mix's own width (6 channels for a 5.1 Mix)
             let refused = || AudioBuffer::silence(sr, plan.strips.last().map_or(2, |s| s.width), frames);
-            // a refused graph is remembered by its key, so every block does not rebuild all its DSP states to refuse it again
-            if lock(refused_graphs()).contains(&key) {
+            // a refused graph is remembered by its structure, so every block does not rebuild all its DSP states to refuse it again
+            if lock(refused_graphs()).contains(&structure) {
                 return refused();
             }
             let Some(st) = build_state(&plan, sr) else {
@@ -952,7 +961,7 @@ pub(crate) fn mix_graph_at(
                 if r.len() >= 64 {
                     r.clear();
                 }
-                r.insert(key);
+                r.insert(structure);
                 return refused();
             };
             let pre = plan.preroll(Tick::from_units(start, sr as i64), sr).max(st.latency);

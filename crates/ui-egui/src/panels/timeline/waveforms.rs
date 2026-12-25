@@ -288,7 +288,7 @@ impl PeakCache {
             return have;
         }
         let project = app.session.project.clone();
-        let provider = app.session.media.provider(project.clone(), app.session.services.clone());
+        let provider = app.session.media.provider(project.clone(), app.session.services.clone()).own_run();
         let wake = ctx.map(Repaint::of);
         queue.submit(key, Priority::VISIBLE, move |_| {
             let _wake = wake;

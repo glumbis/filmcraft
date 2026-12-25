@@ -1081,12 +1081,12 @@ impl MediaPool {
 
     /// A render-side provider bound to a project snapshot (proxies when enabled).
     pub fn provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: false, used: None, own: None, run: None }
     }
 
     /// A provider that always reads full-resolution media (export).
     pub fn full_res_provider(self: &Arc<Self>, project: Arc<Project>, services: Arc<dyn Services>) -> PoolProvider {
-        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None }
+        PoolProvider { pool: self.clone(), as_of: self.last_change(), project, services, full_res: true, used: None, own: None, run: None }
     }
 }
 
@@ -1116,14 +1116,25 @@ pub struct PoolProvider {
     used: Option<Mutex<BTreeMap<ItemId, Option<OfflineStatus>>>>,
     /// Per media item, its own copy or None to share the pool's source ([`PoolProvider::own_sources`]).
     own: Option<Mutex<HashMap<ItemId, Option<OwnCopy>>>>,
+    /// The sound rendered from this provider, apart from every other ([`PoolProvider::own_run`]).
+    run: Option<filmcraft_render::AudioRun>,
 }
 
 impl PoolProvider {
     /// This full-resolution provider, reading its own copy of each file ([`MediaPool::own_source`])
     /// instead of the source the monitors read: a background job then never makes them wait for
     /// its frames, or seek their decoder away from the playhead. The copies close with the provider.
+    /// Its sound is a run of its own ([`PoolProvider::own_run`]).
     pub fn own_sources(mut self) -> Self {
         self.own = self.full_res.then(Mutex::default);
+        self.own_run()
+    }
+
+    /// This provider, for one render of the sound from its snapshot: the render does not continue
+    /// the effect tails playback or another render left where it starts. Playback takes a new
+    /// provider for each edit and goes on with the state it has, so its provider has no run.
+    pub fn own_run(mut self) -> Self {
+        self.run = Some(filmcraft_render::AudioRun::start());
         self
     }
 
@@ -1204,6 +1215,10 @@ impl filmcraft_render::SourceProvider for PoolProvider {
             }
         }
         src
+    }
+
+    fn audio_run(&self) -> Option<&filmcraft_render::AudioRun> {
+        self.run.as_ref()
     }
 }
 

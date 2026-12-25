@@ -311,7 +311,7 @@ fn auto_match(s: &mut Session, p: &Value) -> Result<Value> {
     let target_p = f64_p(p, "target");
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let sr = seq.settings.sample_rate.max(1);
-    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let provider = s.media.provider(s.project.clone(), s.services.clone()).own_run();
     // measure first (read-only), then write every match in one undo step
     let mut matches: Vec<(ClipId, f64, f64, f64)> = Vec::new(); // clip, measured (without match gain), target, new match gain
     let mut report = Vec::new();
@@ -402,7 +402,7 @@ fn generate_ducking(s: &mut Session, p: &Value) -> Result<Value> {
     let clips = targets(s, p);
     let seq = s.active_sequence().ok_or(EngineError::NoSequence)?;
     let sr = seq.settings.sample_rate.max(1);
-    let provider = s.media.provider(s.project.clone(), s.services.clone());
+    let provider = s.media.provider(s.project.clone(), s.services.clone()).own_run();
     let all: Vec<&TrackItem> = seq.audio_tracks.iter().flat_map(|t| t.items.iter()).collect();
     let mut plans: Vec<(ClipId, Vec<(Tick, f64)>, f64)> = Vec::new();
     let mut report = Vec::new();

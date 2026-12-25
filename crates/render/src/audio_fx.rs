@@ -2,10 +2,10 @@
 //!
 //! The mixer is pull-based (any sample range, any order), but most audio effects are stateful
 //! (filters, dynamics, delay/reverb tails). A small cache keeps processed effect chains per clip
-//! keyed by the next timeline sample they expect: sequential consumers (playback, export, meters)
-//! continue their chain; any other request starts a fresh chain with enough pre-roll for the
-//! chain's tails to build up. Latency (limiter look-ahead, STFT effects) is compensated by feeding
-//! the chain ahead of its output.
+//! and [`crate::AudioRun`], keyed by the next timeline sample they expect: sequential consumers
+//! (playback, export, meters) continue their chain; any other request starts a fresh chain with
+//! enough pre-roll for the chain's tails to build up. Latency (limiter look-ahead, STFT effects)
+//! is compensated by feeding the chain ahead of its output.
 
 use std::collections::HashMap;
 use std::hash::{Hash, Hasher};
@@ -357,11 +357,26 @@ impl Hash for SourceIdentity {
     }
 }
 
-type Key = (u64, u64, u32, usize, Option<SourceIdentity>);
+/// Whose chains a clip may continue: those that read the same source, in the same run.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ChainOwner<'a> {
+    /// None for a nested sequence.
+    pub(crate) source: Option<&'a SharedSource>,
+    /// [`crate::AudioRun::key`].
+    pub(crate) run: u64,
+}
+
+/// The run first, then the clip, its effects, the rate, the width and the source.
+type Key = (u64, u64, u64, u32, usize, Option<SourceIdentity>);
 
 fn cache() -> &'static Mutex<HashMap<Key, Vec<Chain>>> {
     static C: OnceLock<Mutex<HashMap<Key, Vec<Chain>>>> = OnceLock::new();
     C.get_or_init(Default::default)
+}
+
+/// Drop the chains of a run that is over.
+pub(crate) fn forget_run(run: u64) {
+    cache().lock().unwrap_or_else(|e| e.into_inner()).retain(|(of, ..), _| *of != run);
 }
 
 fn structure_hash(item: &TrackItem) -> u64 {
@@ -408,19 +423,12 @@ fn run(chain: &mut Chain, item: &TrackItem, in0: i64, input: &mut [Vec<f32>], sr
 /// raw planar audio (2 channels, or 6 on a 5.1 track) for timeline samples `[x0, x0 + len)`
 /// (silence outside the clip).
 pub fn process(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>) -> Vec<Vec<f32>> {
-    process_for_source(item, a0, n, sr, read, None)
+    process_for(item, a0, n, sr, read, ChainOwner::default())
 }
 
-pub(crate) fn process_for_source(
-    item: &TrackItem,
-    a0: i64,
-    n: usize,
-    sr: u32,
-    read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>,
-    source: Option<&SharedSource>,
-) -> Vec<Vec<f32>> {
+pub(crate) fn process_for(item: &TrackItem, a0: i64, n: usize, sr: u32, read: &dyn Fn(i64, usize) -> Vec<Vec<f32>>, owner: ChainOwner<'_>) -> Vec<Vec<f32>> {
     let width = read(a0, 0).len().max(1);
-    let key = (item.id.0, structure_hash(item), sr, width, source.map(|s| SourceIdentity(Arc::downgrade(s))));
+    let key = (owner.run, item.id.0, structure_hash(item), sr, width, owner.source.map(|s| SourceIdentity(Arc::downgrade(s))));
     let taken = {
         let mut c = cache().lock().unwrap_or_else(|e| e.into_inner());
         c.get_mut(&key).and_then(|v| v.iter().position(|ch| ch.next_out == a0).map(|i| v.swap_remove(i)))

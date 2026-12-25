@@ -282,6 +282,45 @@ fn render_selection_and_audio_previews() {
     let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
 }
 
+/// #6659: playback stops where a segment starts, the clip before it is turned down, and the segment
+/// is rendered: its preview has the tail of the clip as it is now, not the one playback left.
+#[test]
+fn render_audio_does_not_take_over_the_tail_of_playback() {
+    let rendered = |played: bool| {
+        let (mut s, _) = session("audio-tail");
+        let seq = s.state.active_sequence.unwrap();
+        let cut = FrameRate::FPS_24.tick_of(24);
+        s.edit_sequence("echo", |q, ctx, _| {
+            let track = &mut q.audio_tracks[0];
+            filmcraft_edit::split_track_at(track, cut, ctx, &mut Default::default());
+            let mut echo = find_effect("delay").unwrap().instance();
+            echo.param_mut("feedback").unwrap().value = ParamValue::Float(80.0);
+            track.effects.push(echo);
+            q.mark_in = Some(cut);
+            Ok(())
+        })
+        .unwrap();
+        let start = cut.to_units_floor(48_000);
+        let provider = s.media.provider(s.project.clone(), s.services.clone());
+        if played {
+            s.previews.mix(&s.project, seq, 0, start as usize, &provider);
+        }
+        s.edit_sequence("turn the first clip down", |q, _, _| {
+            q.audio_tracks[0].items[0].gain_db = -96.0;
+            Ok(())
+        })
+        .unwrap();
+        let v = s.execute("sequence.renderAudio", json!({"wait": true})).unwrap();
+        assert_eq!(v["segments"], 1);
+        job_ok(&s, &v);
+        let preview = s.previews.mix(&s.project, seq, start, 4_800, &provider);
+        let _ = std::fs::remove_dir_all(s.previews.dir().unwrap());
+        preview.channels
+    };
+    let alone = rendered(false);
+    assert!(alone == rendered(true), "the preview starts with the tail of the clip before it was turned down");
+}
+
 /// #1220: Enter (Render Effects In to Out) renders red segments only, as in Premiere. Yellow
 /// segments play in real time; rendering them made Enter on a 49-minute 4K sequence of plain phone
 /// clips encode 126 000 frames of ProRes.

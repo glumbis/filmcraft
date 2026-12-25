@@ -424,6 +424,29 @@ fn audio_effect_history_does_not_cross_sources_with_matching_clip_ids() {
     assert!(difference < 1e-4, "another source changed the effect tail by {difference}");
 }
 
+/// #6659: what a render writes comes from its own project, also when it starts at the sample where
+/// playback of an earlier state of the clip stopped.
+#[test]
+fn a_run_does_not_continue_the_effect_tail_of_other_requests() {
+    struct InRun(SourceMap, AudioRun);
+    impl SourceProvider for InRun {
+        fn source(&self, item: ItemId) -> Option<SharedSource> {
+            self.0.source(item)
+        }
+        fn audio_run(&self) -> Option<&AudioRun> {
+            Some(&self.1)
+        }
+    }
+    let with_feedback = |feedback| tone_with(&[("delay", &[("delay", 0.05), ("feedback", feedback), ("mix", 50.0)])]);
+    let (before, seq, sources) = with_feedback(90.0);
+    let (after, ..) = with_feedback(0.0);
+    let q = after.sequence(seq).unwrap();
+    let render = || audio::mix_sequence(&after, q, 48_000, 4_800, &InRun(sources.clone(), AudioRun::start())).channels;
+    let alone = render();
+    let _ = mix(&before, seq, &sources, 0, 48_000);
+    assert!(alone == render(), "the render took over the tail playback left");
+}
+
 #[test]
 fn offline_slate_is_deterministic_and_marked() {
     use crate::offline::{FIELD, OfflineReason, slate_rgba8};

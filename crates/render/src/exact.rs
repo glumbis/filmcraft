@@ -15,4 +15,8 @@ impl SourceProvider for ExactSources<'_> {
     fn source(&self, item: ItemId) -> Option<SharedSource> {
         self.0.source(item).map(filmcraft_media::exact_source)
     }
+
+    fn audio_run(&self) -> Option<&crate::AudioRun> {
+        self.0.audio_run()
+    }
 }

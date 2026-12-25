@@ -11,6 +11,7 @@
 
 pub mod audio;
 pub mod audio_fx;
+mod audio_run;
 pub mod blend;
 pub mod color_match;
 pub mod colorman;
@@ -45,6 +46,7 @@ use filmcraft_media::{FrameRequest, SharedSource};
 use filmcraft_project::{ItemId, ItemKind, ParamValue, Project, Sequence, TrackItem};
 use filmcraft_time::{Tick, TimeDisplay, format_time};
 
+pub use audio_run::AudioRun;
 pub use blend::Blend;
 pub use exact::ExactSources;
 pub use image::Image;
@@ -52,6 +54,12 @@ pub use image::Image;
 /// Resolves project items to media sources (the engine owns the media pool).
 pub trait SourceProvider: Sync {
     fn source(&self, item: ItemId) -> Option<SharedSource>;
+
+    /// The run these sources are read for, when its sound must not continue the effect state of
+    /// other requests ([`AudioRun`]).
+    fn audio_run(&self) -> Option<&AudioRun> {
+        None
+    }
 }
 
 impl<F: Fn(ItemId) -> Option<SharedSource> + Sync> SourceProvider for F {
